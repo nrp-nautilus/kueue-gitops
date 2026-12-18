@@ -1,5 +1,5 @@
 # Three replicas on three different stable nodes, behind the PodDisruptionBudget
-# in pdb.yaml (minAvailable 2), so a drain, a kured reboot or one crashed pod
+# in pdb.yaml (maxUnavailable 1), so a drain, a kured reboot or one crashed pod
 # never leaves fewer than two webhook endpoints. Most Kueue webhooks are
 # failurePolicy Fail; see README "Safety".
 apiVersion: apps/v1

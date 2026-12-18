@@ -25,7 +25,8 @@ blocks pod creation. Every other Kueue webhook is still `Fail`: while Kueue is
 down, nobody in the cluster can create or update a Job, create a RayCluster,
 RayJob, MPIJob, PyTorchJob or TFJob, or change Kueue's own objects. The
 controller runs three replicas on three different `env=system` nodes, behind a
-PodDisruptionBudget of `minAvailable: 2`.
+PodDisruptionBudget of `maxUnavailable: 1` (not `minAvailable`, which
+Gatekeeper's `pod-distruption-budget` constraint turns into a stuck rollout).
 
 Before merging a change:
 

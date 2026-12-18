@@ -3,6 +3,13 @@
 # endpoint. Nothing else in kueue-system carries control-plane:
 # controller-manager. AlwaysAllow lets a drain evict a replica that is not
 # Ready, so a crash-looping pod cannot block a node drain.
+#
+# maxUnavailable, not minAvailable: Gatekeeper's pod-distruption-budget
+# constraint denies any ReplicaSet whose replicas are not above a matching
+# PDB's minAvailable. A rollout starts the new ReplicaSet at 1 and scales the
+# old one down through 2, so minAvailable: 2 stalled the 2026-12-18 rollout
+# with ReplicaSetCreateError. With 3 replicas, maxUnavailable: 1 keeps the
+# same two healthy. Do not switch back to minAvailable.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -12,7 +19,7 @@ metadata:
     app.kubernetes.io/name: kueue
     control-plane: controller-manager
 spec:
-  minAvailable: 2
+  maxUnavailable: 1
   selector:
     matchLabels:
       control-plane: controller-manager
