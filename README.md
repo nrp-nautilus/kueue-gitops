@@ -9,15 +9,25 @@ The Argo CD Application is `argo/kueue`; it deploys into `kueue-system`.
 |---|---|
 | `upstream/<version>/manifests.yaml` | Upstream release manifest, vendored unmodified |
 | `controller_manager_config.yaml` | NRP Kueue `Configuration` (replaces the upstream ConfigMap) |
-| `patches/` | NRP changes to upstream objects (replicas, resources, namespace metadata) |
+| `patches/` | NRP changes to upstream objects (replicas, placement, rollout strategy, resources, namespace metadata) |
+| `pdb.yaml` | PodDisruptionBudget keeping two of the three controller replicas up through drains |
 | `flowschema.yaml` | Sends Kueue's leader-election lease traffic to the `leader-election` API priority level |
 | `kustomization.yaml` | Ties the above together; this is what Argo CD renders |
 | `argocd/application.yaml` | The Argo CD Application, applied by hand |
 
 ## Safety
 
-The Kueue pod webhook uses `failurePolicy: Fail` across nearly every namespace,
-so Kueue being down blocks pod creation cluster-wide. Before merging a change:
+Kueue's webhooks match every namespace except `kube-system` and `kueue-system`.
+The pod, Deployment and StatefulSet webhooks (`mpod`, `mdeployment`,
+`mstatefulset`, `vpod`, `vdeployment`, `vstatefulset`) are patched to
+`failurePolicy: Ignore` in `kustomization.yaml`, so a Kueue outage no longer
+blocks pod creation. Every other Kueue webhook is still `Fail`: while Kueue is
+down, nobody in the cluster can create or update a Job, create a RayCluster,
+RayJob, MPIJob, PyTorchJob or TFJob, or change Kueue's own objects. The
+controller runs three replicas on three different `env=system` nodes, behind a
+PodDisruptionBudget of `minAvailable: 2`.
+
+Before merging a change:
 
 ```bash
 kubectl kustomize . | kubectl diff --server-side --force-conflicts --field-manager=argocd-controller -f -
@@ -45,6 +55,13 @@ Edit `controller_manager_config.yaml`, sync, then restart the controller
 kubectl rollout restart -n kueue-system deploy/kueue-controller-manager
 ```
 
+The restart is needed only when the sync leaves the pod template alone. Within
+one sync, Argo CD applies the ConfigMap and waits for it before it applies the
+Deployment, so if the same sync changes the pod template, the pods that rollout
+creates already read the new config. Either way, check afterwards that every
+pod started after the ConfigMap changed and that its `Configuration loaded` log
+line shows the new values.
+
 ## Upgrading Kueue
 
 1. Download the new release manifest into `upstream/<version>/manifests.yaml`.
@@ -58,3 +75,6 @@ kubectl rollout restart -n kueue-system deploy/kueue-controller-manager
 5. On the upgrade to v0.21 or later, delete the v1beta1-removal patch from
    `kustomization.yaml`; upstream no longer ships v1beta1, so its `test` op
    fails the build until you do.
+6. If the build fails on a `/webhooks/<n>/name` test, upstream has reordered
+   its webhooks. Find the new index of each named webhook and update both the
+   `test` and the `replace` op; do not drop the `test`.

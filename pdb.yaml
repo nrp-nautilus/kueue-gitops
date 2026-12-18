@@ -1,0 +1,19 @@
+# Keep at least two of the three Kueue replicas through voluntary disruptions
+# (drains, kured reboots, evictions), so the webhook never drops to a single
+# endpoint. Nothing else in kueue-system carries control-plane:
+# controller-manager. AlwaysAllow lets a drain evict a replica that is not
+# Ready, so a crash-looping pod cannot block a node drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kueue-controller-manager
+  namespace: kueue-system
+  labels:
+    app.kubernetes.io/name: kueue
+    control-plane: controller-manager
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+  unhealthyPodEvictionPolicy: AlwaysAllow

@@ -1,21 +1,88 @@
-# Two replicas: the pod webhook is failurePolicy Fail, so a single replica
-# outage blocks pod creation cluster-wide. Limits match the live hand edit
-# of 2026-04-15 (upstream default is 2 CPU / 512Mi).
+# Three replicas on three different stable nodes, behind the PodDisruptionBudget
+# in pdb.yaml (minAvailable 2), so a drain, a kured reboot or one crashed pod
+# never leaves fewer than two webhook endpoints. Most Kueue webhooks are
+# failurePolicy Fail; see README "Safety".
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: kueue-controller-manager
   namespace: kueue-system
 spec:
-  replicas: 2
+  replicas: 3
+  # Upstream sets no strategy (25%/25%). Spell it out: never take a ready
+  # replica down before its replacement is ready.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   template:
     spec:
+      affinity:
+        # The admin-designated system nodes (env=system) in us-west, next to
+        # the apiservers at UCSD, without a GPU. Same node set as
+        # calico-typha, metrics-server and nautilus-admission. 11 nodes match
+        # as of 2026-12-18 (13 with the two UCLA nodes back), and 10 of them
+        # have the 3Gi memory request free, so required anti-affinity still
+        # holds through a drain and a rollout surge.
+        # The control-plane nodes also carry env=system; their taint is not
+        # tolerated, so Kueue stays off them.
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: env
+                    operator: In
+                    values: ["system"]
+                  - key: topology.kubernetes.io/region
+                    operator: In
+                    values: ["us-west"]
+                  - key: feature.node.kubernetes.io/pci-10de.present
+                    operator: NotIn
+                    values: ["true"]
+        # One replica per node, across revisions too, so a rollout never
+        # stacks two replicas on one node.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: kueue
+                  control-plane: controller-manager
+              topologyKey: kubernetes.io/hostname
+      # Prefer different sites (ucsd, ucsd-sdsc, stanford, cenic-la,
+      # cenic-sunnyvale, ucla), but never block scheduling on it.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: kueue
+              control-plane: controller-manager
+          matchLabelKeys:
+            - pod-template-hash
+      # env=system nodes carry nautilus.io/system=storage:NoSchedule. Tolerated
+      # the same way as the other controllers on these nodes.
+      tolerations:
+        - key: nautilus.io/system
+          operator: Exists
+          effect: NoSchedule
+      # Same class as calico-typha and metrics-server on these nodes: Kueue is
+      # evicted last under node pressure and can preempt to get scheduled. The
+      # Ceph daemons on these nodes run at priority 0, so it could preempt one
+      # if no eligible node has room; today 10 of 11 do. kueue-system has no
+      # high-priority-ban ResourceQuota; adding one would block these pods.
+      priorityClassName: system-cluster-critical
       containers:
         - name: manager
+          # Each replica uses about 2.2Gi (2026-12-18). The memory request
+          # covers that, so the kubelet does not evict Kueue first on these
+          # memory-committed storage nodes. CPU request and limits match the
+          # live hand edit of 2026-04-15 (upstream default is 2 CPU / 512Mi).
           resources:
             limits:
               cpu: "6"
               memory: 6Gi
             requests:
               cpu: 500m
-              memory: 512Mi
+              memory: 3Gi

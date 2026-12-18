@@ -5,6 +5,10 @@ health:
   healthProbeBindAddress: :8081
 metrics:
   bindAddress: :8443
+  # Per-ClusterQueue quota and usage gauges (kueue_cluster_queue_resource_*).
+  # Off by default. The quota-vs-usage dashboard and the lending evidence for
+  # reservation owners depend on them.
+  enableClusterQueueResources: true
 webhook:
   port: 9443
 leaderElection:
@@ -26,6 +30,9 @@ controller:
     Cohort.kueue.x-k8s.io: 1
     ClusterQueue.kueue.x-k8s.io: 1
     ResourceFlavor.kueue.x-k8s.io: 1
+# Kept at 50/100 for now. The plan raises it for the pod integration (Phase 3),
+# but Kueue lost its lease in October to workload-low APF saturation, and 50
+# QPS does not bind while only batch/job is managed.
 clientConnection:
   qps: 50
   burst: 100
@@ -37,6 +44,29 @@ featureGates:
   # v0.19 turned WaitForPodsReady on by default (30m timeout, then evict and
   # requeue). Keep it off, as it was through v0.18, until NRP opts in.
   DisableWaitForPodsReady: true
+# Charge a workload only for the resources its ClusterQueue lists in
+# coveredResources. Anything else it requests is admitted uncharged, instead of
+# holding the workload until someone covers the name. Decision 11 in the
+# adoption plan (kueue-transition, nrp-kueue-adoption-plan.md), confirmed
+# 2026-12-18. Never add excludeResourcePrefixes to this block: Kueue's config
+# validation rejects it alongside IgnoreUndeclared, and the controller then
+# will not start. No feature gate needed (QuotaCheckStrategy is beta and on).
+resources:
+  quotaCheckStrategy: IgnoreUndeclared
+# Delete a Workload 1h after it finishes, so finished Workloads do not pile up
+# in etcd (risk R2). Unset, Kueue keeps them forever. Deletes the Workload only,
+# never its Job.
+objectRetentionPolicies:
+  workloads:
+    afterFinished: 1h
 integrations:
   frameworks:
     - "batch/job"
+  # Pods whose controller owner is one of these are never queued as plain pods
+  # once the pod integration is on: KubeVirt virt-launcher pods and cert-manager
+  # ACME solver pods. Format is Kind.version.group, and it must match the pods'
+  # ownerReference exactly (kubevirt.io/v1, acme.cert-manager.io/v1). Inert
+  # while only batch/job is enabled.
+  externalFrameworks:
+    - "VirtualMachineInstance.v1.kubevirt.io"
+    - "Challenge.v1.acme.cert-manager.io"

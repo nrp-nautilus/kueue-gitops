@@ -8,10 +8,13 @@ kind: Kustomization
 resources:
   - upstream/v0.20.2/manifests.yaml
   - flowschema.yaml
+  - pdb.yaml
 
 # Replace the upstream ConfigMap with the NRP configuration. The name stays
 # fixed (no hash suffix) because Kueue reads it by name; a config change needs
-# `kubectl rollout restart -n kueue-system deploy/kueue-controller-manager`.
+# `kubectl rollout restart -n kueue-system deploy/kueue-controller-manager`
+# unless the same sync also changes the pod template (README, "Changing the
+# configuration").
 configMapGenerator:
   - name: kueue-manager-config
     namespace: kueue-system
@@ -50,3 +53,57 @@ patches:
         value: v1beta1
       - op: remove
         path: /spec/versions/0
+  # Fail open on the pod, Deployment and StatefulSet webhooks (risk R1 in the
+  # adoption plan). They match every namespace but kube-system and
+  # kueue-system, so at Fail any Kueue outage blocks pod creation cluster-wide,
+  # as it did for 1h40m on 2026-11-25. Kueue manages none of these kinds yet
+  # (only batch/job is enabled). Move them back to Fail only when quota has to
+  # be bypass-proof. Every other Kueue webhook stays Fail. Each `test` pins the
+  # webhook name at the index being replaced: if an upgrade reorders the list,
+  # the build fails instead of patching the wrong webhook.
+  - target:
+      group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+      name: kueue-mutating-webhook-configuration
+    patch: |-
+      - op: test
+        path: /webhooks/2/name
+        value: mdeployment.kb.io
+      - op: replace
+        path: /webhooks/2/failurePolicy
+        value: Ignore
+      - op: test
+        path: /webhooks/9/name
+        value: mpod.kb.io
+      - op: replace
+        path: /webhooks/9/failurePolicy
+        value: Ignore
+      - op: test
+        path: /webhooks/16/name
+        value: mstatefulset.kb.io
+      - op: replace
+        path: /webhooks/16/failurePolicy
+        value: Ignore
+  - target:
+      group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      name: kueue-validating-webhook-configuration
+    patch: |-
+      - op: test
+        path: /webhooks/0/name
+        value: vpod.kb.io
+      - op: replace
+        path: /webhooks/0/failurePolicy
+        value: Ignore
+      - op: test
+        path: /webhooks/4/name
+        value: vdeployment.kb.io
+      - op: replace
+        path: /webhooks/4/failurePolicy
+        value: Ignore
+      - op: test
+        path: /webhooks/17/name
+        value: vstatefulset.kb.io
+      - op: replace
+        path: /webhooks/17/failurePolicy
+        value: Ignore
