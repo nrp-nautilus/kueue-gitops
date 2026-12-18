@@ -1,8 +1,7 @@
 # Three replicas on three different stable nodes, behind the PodDisruptionBudget
 # in pdb.yaml (minAvailable 2), so a drain, a kured reboot or one crashed pod
 # never leaves fewer than two webhook endpoints. Most Kueue webhooks are
-# failurePolicy Fail; see README "Safety". Limits match the live hand edit of
-# 2026-04-15 (upstream default is 2 CPU / 512Mi).
+# failurePolicy Fail; see README "Safety".
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,8 +22,9 @@ spec:
         # The admin-designated system nodes (env=system) in us-west, next to
         # the apiservers at UCSD, without a GPU. Same node set as
         # calico-typha, metrics-server and nautilus-admission. 11 nodes match
-        # as of 2026-12-18 (13 with the two UCLA nodes back), so required
-        # anti-affinity still holds through a drain and a rollout surge.
+        # as of 2026-12-18 (13 with the two UCLA nodes back), and 10 of them
+        # have the 3Gi memory request free, so required anti-affinity still
+        # holds through a drain and a rollout surge.
         # The control-plane nodes also carry env=system; their taint is not
         # tolerated, so Kueue stays off them.
         nodeAffinity:
@@ -67,12 +67,22 @@ spec:
         - key: nautilus.io/system
           operator: Exists
           effect: NoSchedule
+      # Same class as calico-typha and metrics-server on these nodes: Kueue is
+      # evicted last under node pressure and can preempt to get scheduled. The
+      # Ceph daemons on these nodes run at priority 0, so it could preempt one
+      # if no eligible node has room; today 10 of 11 do. kueue-system has no
+      # high-priority-ban ResourceQuota; adding one would block these pods.
+      priorityClassName: system-cluster-critical
       containers:
         - name: manager
+          # Each replica uses about 2.2Gi (2026-12-18). The memory request
+          # covers that, so the kubelet does not evict Kueue first on these
+          # memory-committed storage nodes. CPU request and limits match the
+          # live hand edit of 2026-04-15 (upstream default is 2 CPU / 512Mi).
           resources:
             limits:
               cpu: "6"
               memory: 6Gi
             requests:
               cpu: 500m
-              memory: 512Mi
+              memory: 3Gi
